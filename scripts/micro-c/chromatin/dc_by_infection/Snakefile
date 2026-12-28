@@ -1,0 +1,822 @@
+import os
+import glob
+
+# Run with:
+# mamba activate snakemake
+# snakemake --executor slurm --default-resources slurm_partition=medium runtime=720 mem_mb=1000000 -j 10 -s Snakefile -n
+
+# Configuration
+samples = ['JW18DOX','JW18wMel']
+conditions = ['DOX','wMel'] 
+infection = ['wMel']
+replicates = ['1', '2']
+chromosomes = ['2L', '2R', '3L', '3R', '4', 'X', 'Y']
+resolutions = [128000, 32000, 8000, 1000]  # Reversed order
+
+# Base directories
+data_dir = '/private/groups/russelllab/jodie/Jacobs_et_al_2025_wolbachia_induced_differentiation/scripts/micro-c/chromatin/maps'
+output_dir = '/private/groups/russelllab/jodie/Jacobs_et_al_2025_wolbachia_induced_differentiation/scripts/micro-c/chromatin/dc_by_infection/results'
+ref_dir = '/private/groups/russelllab/jodie/Jacobs_et_al_2025_wolbachia_induced_differentiation/scripts/micro-c/chromatin/reference_files'
+
+# Reference files
+genome_file = "/private/groups/russelllab/jodie/Jacobs_et_al_2025_wolbachia_induced_differentiation/scripts/micro-c/chromatin/reference_files/dm6.genome"
+sv_vcf = f"{ref_dir}/JW18_structural_variants.vcf"
+chip_dir = f"{ref_dir}/chip_peaks"
+enhancer_file = f"{ref_dir}/dm6_enhancers.bed"
+enhancer_classification = f"{ref_dir}/enhancer_classification.tsv"
+tss_file = f"{ref_dir}/dm6_tss.bed"
+insulator_class_i = f"resources/Insulators/Insulator_Class_I_dm6.bed"
+insulator_class_ii = f"resources/Insulators/Insulator_Class_II_dm6.bed"
+has_ces_sites = f"resources/HAS_CES/HAS_sites_dm6.journal.pgen.1000302.bed"
+h3k36me3_peaks = f"resources/H3K36me3/GSE20784_H3K36me3_dm6_chrX.bed"
+h4k16ac_peaks = f"resources/H4K16ac/GSE130334_H4K16ac_chrX.bed"
+
+
+# Conda environments
+COOLER_ENV = "/private/groups/russelllab/jodie/miniforge3/envs/micro-c"
+R_DIFFHIC_ENV = "/private/groups/russelllab/jodie/miniforge3/envs/diffhic"
+PYTHON_ENV = "/private/groups/russelllab/jodie/miniforge3/envs/micro-c"
+COOLTOOLS_ENV = "/private/groups/russelllab/jodie/miniforge3/envs/micro-c"
+
+
+# Define the complete workflow
+rule all:
+    input:
+        # DiffHic analysis outputs (the R script creates comprehensive outputs)
+        f"{output_dir}/diffhic_results/summary/comprehensive_summary.txt",
+        f"{output_dir}/diffhic_results/comprehensive_tables/all_sig_interactions_combined.csv",
+    
+        # Enhancer class analysis
+        f"{output_dir}/enhancer_analysis/enhancer_enhancer_interactions.tsv",
+        f"{output_dir}/chromatin_structure/chromatin_structure_chromatin_structure_comparison.pdf",
+        
+        # X chromosome analysis (with null comparisons)
+        f"{output_dir}/x_analysis/x_chromosome_summary.tsv",
+        f"{output_dir}/X_diffhic/comprehensive_tables/all_sig_interactions_combined.csv",
+
+        f"{output_dir}/has_ces_analysis/has_summary.txt",
+        f"{output_dir}/insulator_analysis/insulator/insulator_summary.txt",
+
+        f"{output_dir}/h3k36me3_analysis/h3k36me3_summary.txt",
+        f"{output_dir}/insulator_analysis/ndf_interaction_check.txt",
+        f"{output_dir}/X_insulator_analysis/insulator/insulator_summary.txt",
+        f"{output_dir}/h4k16ac_analysis/h4k16ac_summary.txt",
+
+        # # diffDomain differential-TAD analysis (DOX reference vs wMel)
+        # f"{DIFFDOMAIN_OUT}/reorganized_TADs_{DIFFDOMAIN_REFCOND}_vs_{DIFFDOMAIN_ALTCOND}_subtypes.txt",
+        # f"{DIFFDOMAIN_OUT}/reorganized_TADs_{DIFFDOMAIN_REFCOND}_vs_{DIFFDOMAIN_ALTCOND}_BH_filtered.txt",
+
+        # Replicate concordance (reviewer request: n=2 replicates per condition)
+        f"{output_dir}/replicate_concordance/replicate_concordance_replicate_summary.tsv",
+        f"{output_dir}/replicate_concordance/replicate_concordance_figure.pdf",
+
+
+
+# Replicate concordance: rep1 vs rep2 Pearson r and SCC per condition and resolution
+rule replicate_concordance:
+    input:
+        mcools = expand(f"{data_dir}/{{sample}}-{{rep}}.matrix.mcool", sample=samples, rep=replicates)
+    output:
+        summary = f"{output_dir}/replicate_concordance/replicate_concordance_replicate_summary.tsv",
+        pairwise = f"{output_dir}/replicate_concordance/replicate_concordance_pairwise.tsv",
+        plot = f"{output_dir}/replicate_concordance/replicate_concordance_concordance.pdf",
+    params:
+        samples = " ".join(samples),
+        chromosomes = " ".join(c for c in chromosomes if c != "Y"),
+        prefix = f"{output_dir}/replicate_concordance/replicate_concordance",
+    resources:
+        mem_mb = 64000,
+        runtime = 240,
+    threads: 4
+    shell:
+        '''
+        source $(dirname $(dirname $(which mamba)))/etc/profile.d/mamba.sh
+        mamba activate {COOLTOOLS_ENV}
+
+        mkdir -p {output_dir}/replicate_concordance
+
+        python scripts/replicate_concordance.py \
+            --mcool_dir {data_dir} \
+            --samples {params.samples} \
+            --chromosomes {params.chromosomes} \
+            --resolutions 8000 32000 \
+            --max_dist 2000000 \
+            --output_prefix {params.prefix}
+        '''
+
+# Supplemental figure for replicate concordance
+rule replicate_concordance_figure:
+    input:
+        pairwise = f"{output_dir}/replicate_concordance/replicate_concordance_pairwise.tsv",
+        mcools = expand(f"{data_dir}/{{sample}}-{{rep}}.matrix.mcool", sample=samples, rep=replicates)
+    output:
+        pdf = f"{output_dir}/replicate_concordance/replicate_concordance_figure.pdf",
+        png = f"{output_dir}/replicate_concordance/replicate_concordance_figure.png",
+    params:
+        conditions = " ".join(samples),
+        prefix = f"{output_dir}/replicate_concordance/replicate_concordance_figure",
+    resources:
+        mem_mb = 32000,
+        runtime = 60,
+    threads: 2
+    shell:
+        '''
+        source $(dirname $(dirname $(which mamba)))/etc/profile.d/mamba.sh
+        mamba activate {COOLTOOLS_ENV}
+
+        python scripts/plot_replicate_concordance.py \
+            --mcool_dir {data_dir} \
+            --pairwise {input.pairwise} \
+            --conditions {params.conditions} \
+            --scatter_res 32000 \
+            --heatmap_res 8000 \
+            --output_prefix {params.prefix}
+        '''
+
+# Contact extraction
+rule identify_contacts:
+    input:
+        cooler1 = lambda wildcards: f"{data_dir}/{wildcards.sample}-1.matrix.mcool",
+        cooler2 = lambda wildcards: f"{data_dir}/{wildcards.sample}-2.matrix.mcool"
+    output:
+        contacts = f"{output_dir}/contacts/{{sample}}_contacts.tsv"
+    resources: 
+        mem_mb=100000,
+        runtime=200
+    threads: 16  
+    shell:
+        '''
+        source $(dirname $(dirname $(which mamba)))/etc/profile.d/mamba.sh
+        mamba activate {COOLER_ENV}
+        
+        mkdir -p {output_dir}/contacts/
+        bash scripts/extract_multi_resolution.sh \
+        {input.cooler1} {input.cooler2} {output.contacts}
+        '''
+
+# Filter contacts based on structural variants (remove the contacts that overlap SV's)
+rule filter_sv_interactions:
+    input:
+        interactions = f"{output_dir}/contacts/{{sample}}_contacts.tsv",
+        vcf = sv_vcf
+    output:
+        filtered = f"{output_dir}/sv_filtered/{{sample}}_filtered_contacts.csv"
+    params:
+        quality = 10,
+        min_distance = 4000
+    resources:
+        mem_mb = 128000,
+        runtime = 720
+    threads: 4
+    shell:
+        '''
+        source $(dirname $(dirname $(which mamba)))/etc/profile.d/mamba.sh
+        mamba activate {PYTHON_ENV}
+        
+        python scripts/filter_sv_interactions.py \
+            --interactions {input.interactions} \
+            --vcf {input.vcf} \
+            --output {output.filtered} \
+            --quality {params.quality} \
+            --min_distance {params.min_distance} \
+            --chunk_size 25000
+        '''
+
+
+# DiffHic analysis - creates all outputs including summaries, tables, and plots
+rule diffhic_analysis:
+    input:
+        contacts = expand(f"{output_dir}/sv_filtered/{{sample}}_filtered_contacts.csv", sample=samples)
+    output:
+        # Per-resolution outputs
+        results = expand(f"{output_dir}/diffhic_results/res_{{resolution}}/differential_interactions.csv", 
+                        resolution=resolutions),
+        annotated = expand(f"{output_dir}/diffhic_results/res_{{resolution}}/annotated_differential_interactions.csv", 
+                          resolution=resolutions),
+        # Summary outputs (created by R script)
+        comprehensive_summary = f"{output_dir}/diffhic_results/summary/comprehensive_summary.txt",
+        resolution_summary = f"{output_dir}/diffhic_results/summary/resolution_summary.csv",
+        # Combined tables (created by R script)
+        combined_table = f"{output_dir}/diffhic_results/comprehensive_tables/all_sig_interactions_combined.csv",
+        # Volcano plots directory marker
+        volcano_plots = directory(f"{output_dir}/diffhic_results/volcano_plots"),
+        null_model = f"{output_dir}/diffhic_results/res_8000/null_model_results.csv"
+    params:
+        contacts_dir = f"{output_dir}/sv_filtered",  # Changed to point to filtered contacts
+        output_dir = f"{output_dir}/diffhic_results",
+        resolution = "1000,8000,32000,128000" 
+    resources: 
+        mem_mb=128000,
+        runtime=120
+    threads: 125 
+    shell:
+        '''
+        source $(dirname $(dirname $(which mamba)))/etc/profile.d/mamba.sh
+        mamba activate {R_DIFFHIC_ENV}
+        
+        Rscript /private/groups/russelllab/jodie/wolbachia_induced_DE/Jacobs_et_al_2026_Wolbachia-host_genome_topology/dc_by_infection/scripts/analyze_multi_resolution.R \
+        --data_dir={params.contacts_dir} \
+        --output_dir={params.output_dir} \
+        --resolution={params.resolution} \
+        --threads={threads} \
+        --pval=0.05
+        '''
+
+rule filter_contacts_X:
+    input:
+        contacts = f"{output_dir}/sv_filtered/{{sample}}_filtered_contacts.csv"
+    output:
+        filtered = f"{output_dir}/sv_filtered_X/{{sample}}_X_filtered_contacts.csv"
+    params:
+        chromosome = "X"
+    resources: 
+        mem_mb=64000,
+        runtime=60
+    threads: 4 
+    shell:
+        '''
+        source $(dirname $(dirname $(which mamba)))/etc/profile.d/mamba.sh
+        mamba activate {PYTHON_ENV} 
+
+        awk -F, 'NR==1 || $1=="X" || $4=="X"' {input.contacts} > {output.filtered}
+        '''
+
+rule X_chrom_diffhic_analysis:
+    input:
+        contacts = expand(f"{output_dir}/sv_filtered_X/{{sample}}_X_filtered_contacts.csv", sample=samples)
+    output:
+        # Per-resolution outputs
+        results = expand(f"{output_dir}/X_diffhic/res_{{resolution}}/differential_interactions.csv", 
+                        resolution=resolutions),
+        annotated = expand(f"{output_dir}/X_diffhic/res_{{resolution}}/annotated_differential_interactions.csv", 
+                          resolution=resolutions),
+        # Summary outputs (created by R script)
+        comprehensive_summary = f"{output_dir}/X_diffhic/summary/comprehensive_summary.txt",
+        resolution_summary = f"{output_dir}/X_diffhic/summary/resolution_summary.csv",
+        # Combined tables (created by R script)
+        combined_table = f"{output_dir}/X_diffhic/comprehensive_tables/all_sig_interactions_combined.csv",
+        # Volcano plots directory marker
+        volcano_plots = directory(f"{output_dir}/X_diffhic/volcano_plots"),
+        null_model = f"{output_dir}/X_diffhic/res_8000/null_model_results.csv"
+    params:
+        contacts_dir = f"{output_dir}/sv_filtered_X",  # Changed to point to filtered contacts
+        output_dir = f"{output_dir}/X_diffhic",
+        resolution = "1000,8000,32000,128000" 
+    resources: 
+        mem_mb=128000,
+        runtime=120
+    threads: 125 
+    shell:
+        '''
+        source $(dirname $(dirname $(which mamba)))/etc/profile.d/mamba.sh
+        mamba activate {R_DIFFHIC_ENV}
+        
+        Rscript /private/groups/russelllab/jodie/wolbachia_induced_DE/Jacobs_et_al_2026_Wolbachia-host_genome_topology/dc_by_infection/scripts/analyze_multi_resolution.R \
+        --data_dir={params.contacts_dir} \
+        --output_dir={params.output_dir} \
+        --resolution={params.resolution} \
+        --threads={threads} \
+        --pval=0.05
+        '''
+
+# Insulator enrichment analysis with permutation testing # This is for the whole genome, not just X chromosome
+rule insulator_contact_analysis:
+    input:
+        interactions = f"{output_dir}/diffhic_results/comprehensive_tables/all_sig_interactions_combined.csv",
+        null_model = f"{output_dir}/diffhic_results/res_8000/null_model_results.csv",
+        class_i = insulator_class_i,
+        class_ii = insulator_class_ii,
+        genome = genome_file
+    output:
+        summary = f"{output_dir}/insulator_analysis/insulator/insulator_summary.txt",
+        interactions = f"{output_dir}/insulator_analysis/insulator/insulator_interactions.csv",
+        plot = f"{output_dir}/insulator_analysis/insulator/insulator_analysis.pdf",
+        summary_csv = f"{output_dir}/insulator_analysis/insulator/insulator_summary.csv"
+    params:
+        window_size = 1000,  # 10kb window for insulator effects
+        n_permutations = 100,  # Number of permutations
+        fdr_threshold = 0.05,
+        output_prefix = f"{output_dir}/insulator_analysis/insulator"
+    resources:
+        mem_mb = 64000,
+        runtime = 720  # Permutation testing takes longer
+    threads: 64
+    shell:
+        '''
+        source $(dirname $(dirname $(which mamba)))/etc/profile.d/mamba.sh
+        mamba activate {PYTHON_ENV}
+        
+        python scripts/insulator_contact_analysis.py \
+            --interactions {input.interactions} \
+            --null_model {input.null_model} \
+            --class_i {input.class_i} \
+            --class_ii {input.class_ii} \
+            --genome {input.genome} \
+            --window_size {params.window_size} \
+            --n_permutations {params.n_permutations} \
+            --fdr_threshold {params.fdr_threshold} \
+            --output_prefix {params.output_prefix}
+        '''
+
+# Insulator enrichment analysis with permutation testing # This is for just the X chromosome
+rule X_insulator_contact_analysis:
+    input:
+        interactions = f"{output_dir}/X_diffhic/comprehensive_tables/all_sig_interactions_combined.csv",    
+        null_model = f"{output_dir}/X_diffhic/res_8000/null_model_results.csv",
+        class_i = insulator_class_i,
+        class_ii = insulator_class_ii,
+        genome = genome_file
+    output:
+        summary = f"{output_dir}/X_insulator_analysis/insulator/insulator_summary.txt",
+        interactions = f"{output_dir}/X_insulator_analysis/insulator/insulator_interactions.csv",
+        plot = f"{output_dir}/X_insulator_analysis/insulator/insulator_analysis.pdf",
+        summary_csv = f"{output_dir}/X_insulator_analysis/insulator/insulator_summary.csv"
+    params:
+        window_size = 1000,  # 10kb window for insulator effects
+        n_permutations = 100,  # Number of permutations
+        fdr_threshold = 0.05,
+        output_prefix = f"{output_dir}/X_insulator_analysis/insulator"
+    resources:
+        mem_mb = 64000,
+        runtime = 720  # Permutation testing takes longer
+    threads: 64
+    shell:
+        '''
+        source $(dirname $(dirname $(which mamba)))/etc/profile.d/mamba.sh
+        mamba activate {PYTHON_ENV}
+        
+        python scripts/insulator_contact_analysis.py \
+            --interactions {input.interactions} \
+            --null_model {input.null_model} \
+            --class_i {input.class_i} \
+            --class_ii {input.class_ii} \
+            --genome {input.genome} \
+            --window_size {params.window_size} \
+            --n_permutations {params.n_permutations} \
+            --fdr_threshold {params.fdr_threshold} \
+            --output_prefix {params.output_prefix}
+        '''
+
+
+# Optional: Check specific interaction mentioned in your notes
+# Add this as a separate rule if you want to check the NDF interaction specifically
+rule check_ndf_interaction:
+    input:
+        interactions = f"{output_dir}/diffhic_results/comprehensive_tables/all_sig_interactions_combined.csv",
+        null_model = f"{output_dir}/diffhic_results/res_8000/null_model_results.csv",
+        class_i = insulator_class_i,
+        class_ii = insulator_class_ii,
+        genome = genome_file
+    output:
+        summary = f"{output_dir}/insulator_analysis/ndf_interaction_check.txt"
+    resources:
+        mem_mb = 64000,
+        runtime = 720  # Permutation testing takes longer
+    params:
+        window_size = 1000,
+        n_permutations = 100,
+        output_prefix = f"{output_dir}/insulator_analysis/ndf_interaction"
+    shell:
+        '''
+        source $(dirname $(dirname $(which mamba)))/etc/profile.d/mamba.sh
+        mamba activate {PYTHON_ENV}
+        
+        python scripts/insulator_contact_analysis.py \
+            --interactions {input.interactions} \
+            --null_model {input.null_model} \
+            --class_i {input.class_i} \
+            --class_ii {input.class_ii} \
+            --genome {input.genome} \
+            --window_size {params.window_size} \
+            --n_permutations {params.n_permutations} \
+            --check_interaction 2L 10000000 10008000 X 22432000 22440000 \
+            --output_prefix {params.output_prefix} \
+            > {output.summary}
+        '''
+
+
+# HAS/CES enrichment analysis at X chromosome contacts
+rule has_ces_contact_analysis:
+    input:
+        interactions = f"{output_dir}/diffhic_results/comprehensive_tables/all_sig_interactions_combined.csv",
+        null_model = f"{output_dir}/diffhic_results/res_8000/null_model_results.csv",
+        has_sites = has_ces_sites
+    output:
+        summary = f"{output_dir}/has_ces_analysis/has_summary.txt",
+        interactions = f"{output_dir}/has_ces_analysis/has_interactions.csv",
+        plot = f"{output_dir}/has_ces_analysis/has_analysis.pdf",
+        summary_csv = f"{output_dir}/has_ces_analysis/has_summary.csv",
+        distance_dist = f"{output_dir}/has_ces_analysis/distance_distribution.csv"
+    params:
+        window_size = 50000,  # 50kb window for MSL spreading
+        fdr_threshold = 0.05,
+        output_prefix = f"{output_dir}/has_ces_analysis/"
+    resources:
+        mem_mb = 64000,
+        runtime = 120
+    threads: 4
+    shell:
+        '''
+        source $(dirname $(dirname $(which mamba)))/etc/profile.d/mamba.sh
+        mamba activate {PYTHON_ENV}
+        
+        python scripts/has_ces_contact_analysis.py \
+            --interactions {input.interactions} \
+            --null_model {input.null_model} \
+            --has_sites {input.has_sites} \
+            --window_size {params.window_size} \
+            --fdr_threshold {params.fdr_threshold} \
+            --output_prefix {params.output_prefix}
+        '''
+
+# H3K36me3 enrichment analysis at X chromosome contacts
+rule h3k36me3_contact_analysis:
+    input:
+        interactions = f"{output_dir}/diffhic_results/comprehensive_tables/all_sig_interactions_combined.csv",
+        null_model = f"{output_dir}/diffhic_results/res_8000/null_model_results.csv",
+        h3k36me3_peaks = h3k36me3_peaks
+    output:
+        summary = f"{output_dir}/h3k36me3_analysis/h3k36me3_summary.txt",
+        interactions = f"{output_dir}/h3k36me3_analysis/h3k36me3_interactions.csv",
+        # plot = f"{output_dir}/h3k36me3_analysis/h3k36me3_analysis.pdf",
+        # summary_csv = f"{output_dir}/h3k36me3_analysis/h3k36me3_summary.csv"
+    params:
+        window_size = 5000,  # Match your HAS analysis window
+        fdr_threshold = 0.05,
+        output_prefix = f"{output_dir}/h3k36me3_analysis/h3k36me3"
+    resources:
+        mem_mb = 1000000,
+        runtime = 720
+    threads: 32
+    shell:
+        '''
+        source $(dirname $(dirname $(which mamba)))/etc/profile.d/mamba.sh
+        mamba activate {PYTHON_ENV}
+        
+        python scripts/h3k36me3_contact_analysis.py \
+            --interactions {input.interactions} \
+            --h3k36me3_peaks {input.h3k36me3_peaks} \
+            --window_size {params.window_size} \
+            --fdr_threshold {params.fdr_threshold} \
+            --output_prefix {params.output_prefix} 
+        '''
+
+# H4K16ac enrichment analysis at X chromosome contacts
+rule h4k16ac_contact_analysis:
+    input:
+        interactions = f"{output_dir}/diffhic_results/comprehensive_tables/all_sig_interactions_combined.csv",
+        null_model = f"{output_dir}/diffhic_results/res_8000/null_model_results.csv",
+        h4k16ac_peaks = h4k16ac_peaks
+    output:
+        summary = f"{output_dir}/h4k16ac_analysis/h4k16ac_summary.txt",
+        interactions = f"{output_dir}/h4k16ac_analysis/h4k16ac_interactions.csv",
+    #     plot = f"{output_dir}/h4k16ac_analysis/h4k16ac_analysis.pdf",
+    #     summary_csv = f"{output_dir}/h4k16ac_analysis/h4k16ac_summary.csv"
+    params:
+        window_size = 50, # Smaller window for H4K16ac peaks
+        fdr_threshold = 0.05,
+        output_prefix = f"{output_dir}/h4k16ac_analysis/h4k16ac"
+    resources:
+        mem_mb = 1000000,
+        runtime = 720
+    threads: 32
+    shell:
+        '''
+        source $(dirname $(dirname $(which mamba)))/etc/profile.d/mamba.sh
+        mamba activate {PYTHON_ENV}
+        
+        python scripts/h4k16ac_contact_analysis.py \
+            --interactions {input.interactions} \
+            --h4k16ac_peaks {input.h4k16ac_peaks} \
+            --window_size {params.window_size} \
+            --fdr_threshold {params.fdr_threshold} \
+            --output_prefix {params.output_prefix}
+        '''
+# Chromatin structure analysis using cooltools
+rule chromatin_structure_analysis:
+    input:
+        mcool_files = expand(f"{data_dir}/{{sample}}-1.matrix.mcool", sample=samples),
+        diffhic_results = f"{output_dir}/diffhic_results/comprehensive_tables/all_sig_interactions_combined.csv",
+        null_model = f"{output_dir}/diffhic_results/res_8000/null_model_results.csv",
+        genome_fasta = '/private/groups/russelllab/jodie/wolbachia_induced_DE/Jacobs_et_al_2026_Wolbachia-host_genome_topology/reference/dmelanogaster_genome/dmel-all-chromosome-r6.63.fasta',   # <-- adjust to match your config variable (e.g. config["genome_fasta"])
+    output:
+        plot = f"{output_dir}/chromatin_structure/chromatin_structure_chromatin_structure_comparison.pdf",
+        switches_plot = f"{output_dir}/chromatin_structure/chromatin_structure_compartment_switches.pdf",
+        compartment_tsv = f"{output_dir}/chromatin_structure/chromatin_structure_compartment_comparison.tsv",
+        analysis_summary = f"{output_dir}/chromatin_structure/chromatin_structure_analysis_summary.txt",
+        # Per-condition cooltools insulation tables (consumed by insulation_to_tads).
+        # call_tads_loops.py already writes these; declaring them here connects the DAG.
+        insulation = expand(f"{output_dir}/chromatin_structure/chromatin_structure_{{cond}}_cooltools_insulation.tsv", cond=conditions),
+    params:
+        conditions = " ".join(conditions),
+        chromosomes = " ".join(chromosomes),
+        output_prefix = f"{output_dir}/chromatin_structure/chromatin_structure",
+    resources:
+        mem_mb = 200000,
+        runtime = 480,
+    threads: 16
+    shell:
+        '''
+        source $(dirname $(dirname $(which mamba)))/etc/profile.d/mamba.sh
+        mamba activate {COOLTOOLS_ENV}
+
+        mcool_files=({input.mcool_files})
+
+        python scripts/call_tads_loops.py \
+            --mcool_files ${{mcool_files[@]}} \
+            --conditions {params.conditions} \
+            --diffhic_results {input.diffhic_results} \
+            --null_model {input.null_model} \
+            --genome_fasta {input.genome_fasta} \
+            --chromosomes {params.chromosomes} \
+            --resolution_compartment 64000 \
+            --resolution_loop 4000 \
+            --fdr_threshold 0.01 \
+            --output_prefix {params.output_prefix} \
+            --skip_loops
+        '''
+        
+# Enhancer class analysis
+rule enhancer_class_analysis:
+    input:
+        enhancers = enhancer_file,
+        interactions = f"{output_dir}/diffhic_results/comprehensive_tables/all_sig_interactions_combined.csv",
+        null_model = f"{output_dir}/diffhic_results/res_8000/null_model_results.csv"
+    output:
+        distance_analysis = f"{output_dir}/enhancer_analysis/enhancer_distance_analysis.tsv",
+        enhancer_interactions = f"{output_dir}/enhancer_analysis/enhancer_enhancer_interactions.tsv",
+    params:
+        classification = enhancer_classification if os.path.exists(enhancer_classification) else "",
+        output_prefix = f"{output_dir}/enhancer_analysis/enhancer",
+        reference_condition = "DOX",
+        fdr_threshold = 0.01
+    resources:
+        mem_mb = 100000,
+        runtime = 720
+    threads: 64
+    shell:
+        '''
+        source $(dirname $(dirname $(which mamba)))/etc/profile.d/mamba.sh
+        mamba activate {PYTHON_ENV}
+        
+        python scripts/enhancer_class_analysis.py \
+            --enhancers {input.enhancers} \
+            --interactions {input.interactions} \
+            --null_model {input.null_model} \
+            --classification reference_files/enhancer_classification.tsv \
+            --fdr_threshold {params.fdr_threshold} \
+            --output_prefix {params.output_prefix}
+        '''
+
+# X chromosome regulation analysis with null model comparison
+rule x_chromosome_analysis:
+    input:
+        has_sites = has_ces_sites,
+        mcool_files = expand(f"{data_dir}/{{sample}}-1.matrix.mcool", sample=samples),
+        interaction_file = f"{output_dir}/diffhic_results/comprehensive_tables/all_sig_interactions_combined.csv",
+        null_model = f"{output_dir}/diffhic_results/res_8000/null_model_results.csv"
+    output:
+        summary = f"{output_dir}/x_analysis/x_chromosome_summary.tsv",
+        plots = f"{output_dir}/x_analysis/x_chromosome_analysis.pdf",
+        has_contacts = f"{output_dir}/x_analysis/x_chromosome_has_contact_comparison.tsv",
+        compartment_changes = f"{output_dir}/x_analysis/x_chromosome_compartment_changes.tsv",
+        null_comparison_stats = f"{output_dir}/x_analysis/x_chromosome_null_comparison_stats.tsv",
+        null_comparison_detailed = f"{output_dir}/x_analysis/x_chromosome_null_comparison_detailed.tsv"
+    params:
+        conditions = conditions,  # Pass as list, not string
+        resolution = 8000,
+        output_prefix = f"{output_dir}/x_analysis/x_chromosome"
+    conda:
+        COOLTOOLS_ENV  # Use mamba: directive instead of shell activation
+    resources:
+        mem_mb = 200000,
+        runtime = 480
+    threads: 16
+    shell:
+        '''
+        source $(dirname $(dirname $(which mamba)))/etc/profile.d/mamba.sh
+        mamba activate {PYTHON_ENV}
+        
+        python scripts/x_chromosome_analysis.py \
+            --has_sites {input.has_sites} \
+            --mcool_files {input.mcool_files} \
+            --conditions {params.conditions} \
+            --interaction_file {input.interaction_file} \
+            --null_interaction_file {input.null_model} \
+            --resolution {params.resolution} \
+            --output_prefix {params.output_prefix}
+        '''
+
+# # =============================================================================
+# # diffDomain rules: differential-TAD test (wMel vs DOX)
+# # =============================================================================
+
+# # 1. Convert cooltools insulation boundaries -> TAD intervals, per condition.
+# #    Depends on chromatin_structure_analysis having written the insulation TSVs.
+# rule insulation_to_tads:
+#     input:
+#         insulation = f"{output_dir}/chromatin_structure/chromatin_structure_{{cond}}_cooltools_insulation.tsv"
+#     output:
+#         tads = f"{DIFFDOMAIN_OUT}/tads/{{cond}}_tads.bed"
+#     params:
+#         reso         = DIFFDOMAIN_RESO,
+#         min_bins     = 2,
+#         chroms       = " ".join(chromosomes),
+#         boundary_col = "is_boundary_150000"   # matches your insulation TSV header
+#     resources:
+#         mem_mb = 8000,
+#         runtime = 20
+#     threads: 1
+#     shell:
+#         '''
+#         source $(dirname $(dirname $(which mamba)))/etc/profile.d/mamba.sh
+#         mamba activate {DIFFDOMAIN_ENV}
+
+#         mkdir -p {DIFFDOMAIN_OUT}/tads
+
+#         python scripts/insulation_to_tads.py \
+#             --insulation {input.insulation} \
+#             --output {output.tads} \
+#             --boundary-col {params.boundary_col} \
+#             --reso {params.reso} \
+#             --min-bins {params.min_bins} \
+#             --drop-bad-bins \
+#             --chroms {params.chroms}
+#         '''
+
+
+# # 1b. Merge replicates per condition into one balanced single-resolution .cool.
+# #     cooler merge sums raw counts; then re-balance (ICE) the merged matrix.
+# rule diffdomain_merge_replicates:
+#     input:
+#         reps = lambda wildcards: _diffdomain_rep_mcools(wildcards.cond)
+#     output:
+#         merged = f"{DIFFDOMAIN_OUT}/merged/{{cond}}_merged_{DIFFDOMAIN_RESO}.cool"
+#     params:
+#         reso = DIFFDOMAIN_RESO
+#     resources:
+#         mem_mb = 64000,
+#         runtime = 120
+#     threads: 8
+#     shell:
+#         '''
+#         source $(dirname $(dirname $(which mamba)))/etc/profile.d/mamba.sh
+#         mamba activate {DIFFDOMAIN_ENV}
+
+#         mkdir -p {DIFFDOMAIN_OUT}/merged
+
+#         # cooler merge needs single-resolution .cool files; extract reso/{params.reso}
+#         # from each replicate .mcool into a temporary .cool first.
+#         tmp_cools=""
+#         for f in {input.reps}; do
+#             base=$(basename "$f" .matrix.mcool)
+#             tmp="{DIFFDOMAIN_OUT}/merged/${{base}}_{params.reso}.tmp.cool"
+#             cooler cp "${{f}}::resolutions/{params.reso}" "${{tmp}}"
+#             tmp_cools="${{tmp_cools}} ${{tmp}}"
+#         done
+
+#         # Sum raw counts across replicates.
+#         cooler merge {output.merged} ${{tmp_cools}}
+
+#         # Balance (ICE) the merged matrix; --force in case a weight column exists.
+#         cooler balance -p {threads} --force {output.merged}
+
+#         # Clean up temporaries.
+#         rm -f ${{tmp_cools}}
+#         '''
+
+
+# # 2. Per-TAD Tracy-Widom test: reference TADs tested for reorganization in alt.
+# #    On first run, diffDomain builds a balanced sidecar next to each merged .cool
+# #    via hicConvertFormat (named ..._{reso/1000}k_{hicnorm}.cool). If you rebuild
+# #    a merged .cool, delete the stale sidecar so it regenerates.
+# rule diffdomain_dvsd:
+#     input:
+#         tads = f"{DIFFDOMAIN_OUT}/tads/{DIFFDOMAIN_REFCOND}_tads.bed",
+#         hic0 = _diffdomain_merged_cool(DIFFDOMAIN_REFCOND),
+#         hic1 = _diffdomain_merged_cool(DIFFDOMAIN_ALTCOND)
+#     output:
+#         raw = f"{DIFFDOMAIN_OUT}/raw_{DIFFDOMAIN_REFCOND}_vs_{DIFFDOMAIN_ALTCOND}.txt"
+#     params:
+#         reso     = DIFFDOMAIN_RESO,
+#         hicnorm  = DIFFDOMAIN_HICNORM,
+#         min_nbin = DIFFDOMAIN_MINNBIN,
+#         f        = DIFFDOMAIN_F,
+#         repo     = DIFFDOMAIN_REPO
+#     resources:
+#         mem_mb = 128000,
+#         runtime = 480
+#     threads: DIFFDOMAIN_NCORE
+#     shell:
+#         '''
+#         source $(dirname $(dirname $(which mamba)))/etc/profile.d/mamba.sh
+#         mamba activate {DIFFDOMAIN_ENV}
+
+#         mkdir -p {DIFFDOMAIN_OUT}
+
+#         python {params.repo}/diffdomain-py3/diffdomains.py dvsd multiple \
+#             {input.hic0} {input.hic1} {input.tads} \
+#             --reso {params.reso} \
+#             --hicnorm {params.hicnorm} \
+#             --min_nbin {params.min_nbin} \
+#             --f {params.f} \
+#             --ncore {threads} \
+#             --ofile {output.raw}
+#         '''
+
+
+# # 3. Benjamini-Hochberg adjustment of the raw p-values (full + BH<0.05 filtered).
+# rule diffdomain_adjust:
+#     input:
+#         raw = f"{DIFFDOMAIN_OUT}/raw_{DIFFDOMAIN_REFCOND}_vs_{DIFFDOMAIN_ALTCOND}.txt"
+#     output:
+#         adjusted = f"{DIFFDOMAIN_OUT}/reorganized_TADs_{DIFFDOMAIN_REFCOND}_vs_{DIFFDOMAIN_ALTCOND}.txt",
+#         filtered = f"{DIFFDOMAIN_OUT}/reorganized_TADs_{DIFFDOMAIN_REFCOND}_vs_{DIFFDOMAIN_ALTCOND}_BH_filtered.txt"
+#     params:
+#         repo = DIFFDOMAIN_REPO
+#     resources:
+#         mem_mb = 8000,
+#         runtime = 20
+#     threads: 1
+#     shell:
+#         '''
+#         source $(dirname $(dirname $(which mamba)))/etc/profile.d/mamba.sh
+#         mamba activate {DIFFDOMAIN_ENV}
+
+#         python {params.repo}/diffdomain-py3/diffdomains.py adjustment \
+#             fdr_bh {input.raw} {output.adjusted}
+
+#         python {params.repo}/diffdomain-py3/diffdomains.py adjustment \
+#             fdr_bh {input.raw} {output.filtered} --filter true
+#         '''
+
+
+# # 4. Classify significant reorganized TADs into six subtypes (needs alt TAD list).
+# rule diffdomain_classify:
+#     input:
+#         adjusted = f"{DIFFDOMAIN_OUT}/reorganized_TADs_{DIFFDOMAIN_REFCOND}_vs_{DIFFDOMAIN_ALTCOND}.txt",
+#         alt_tads = f"{DIFFDOMAIN_OUT}/tads/{DIFFDOMAIN_ALTCOND}_tads.bed"
+#     output:
+#         subtypes = f"{DIFFDOMAIN_OUT}/reorganized_TADs_{DIFFDOMAIN_REFCOND}_vs_{DIFFDOMAIN_ALTCOND}_subtypes.txt"
+#     params:
+#         repo  = DIFFDOMAIN_REPO,
+#         limit = 3 * DIFFDOMAIN_RESO   # 3-bin common-boundary tolerance (paper convention)
+#     resources:
+#         mem_mb = 16000,
+#         runtime = 60
+#     threads: 1
+#     shell:
+#         '''
+#         source $(dirname $(dirname $(which mamba)))/etc/profile.d/mamba.sh
+#         mamba activate {DIFFDOMAIN_ENV}
+
+#         python {params.repo}/diffdomain-py3/classification.py \
+#             -d {input.adjusted} \
+#             -t {input.alt_tads} \
+#             --limit {params.limit} \
+#             --out {output.subtypes}
+#         '''
+
+
+# Helper rules
+rule index_vcf:
+    input:
+        vcf = sv_vcf
+    output:
+        index = sv_vcf + ".tbi"
+    shell:
+        '''
+        source $(dirname $(dirname $(which mamba)))/etc/profile.d/mamba.sh
+        mamba activate {PYTHON_ENV}
+        
+        if [ ! -f {input.vcf}.gz ]; then
+            bgzip -c {input.vcf} > {input.vcf}.gz
+        fi
+        tabix -p vcf {input.vcf}.gz
+        '''
+
+rule prepare_chip_peaks:
+    input:
+        chip_files = glob.glob(f"{chip_dir}/*.bed")
+    output:
+        touch(f"{chip_dir}/.prepared")
+    shell:
+        '''
+        for file in {input.chip_files}; do
+            if [[ ! -f "${{file}}.sorted" ]]; then
+                sort -k1,1 -k2,2n ${{file}} > ${{file}}.sorted
+                mv ${{file}}.sorted ${{file}}
+            fi
+        done
+        touch {output}
+        '''
+
+
+# Clean up rule
+rule clean:
+    shell:
+        '''
+        rm -rf {output_dir}/temp_*
+        rm -rf {output_dir}/*_temp_dir
+        find {output_dir} -name "*.log" -delete
+        '''

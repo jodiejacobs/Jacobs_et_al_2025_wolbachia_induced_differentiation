@@ -1,0 +1,58 @@
+reference/*
+maps/*
+processed_files/*
+reference_files/*
+results/*
+dmelanogaster_sv/results/*
+dmelanogaster_sv/Dmel_all_reads.rmdup.fastq.gz
+dmelanogaster_sv/dmel-all-chromosome-r6.63.fasta.gz
+dmelanogaster_sv/svim/*
+dmelanogaster_sv/svim_output/*
+dc_by_infection/.snakemake/*
+dc_by_infection/.snakemake/
+*.fastq*
+*.bam
+*.sam
+*.vcf*
+*.bed
+*/output/
+*_output/
+
+# Sequencing data files
+*.fastq*
+*.fq*
+*.bam
+*.sam
+*.cram
+
+# Analysis output directories
+**/output/
+**/svim_output/
+**/results/
+
+# Large data files
+*.vcf.gz
+*.bed.gz
+*.bigwig
+*.bw
+network_analysis/
+
+# Claude Code documentation
+CLAUDE.md
+**/CLAUDE.md
+dc_by_infection/plots_pub/*.svg
+dc_by_infection/plots_pub/*_compressed.png # optional, if other large PNGs
+
+# Files over GitHub's 100 MB limit
+dc_by_infection/plots_pub/**/*.svg
+dc_by_infection/plots_pub/old_versions/all_sig_interactions_combined.csv
+dc_by_infection/plots_pub/old_versions/insulator/*.csv
+dc_by_infection/plots_pub/chromatin_results_figures/supplemental_tables/insulator_interactions.csv
+dc_by_infection/.claude/
+dc_by_infection/plots_pub/old_versions/volcano_trans/*.pdf
+
+# Local caches
+.snakemake/
+**/.snakemake/
+__pycache__/
+.DS_Store

@@ -62,3 +62,4 @@ scripts/micro-c/chromatin/dc_by_infection/results/*
 scripts/micro-c/chromatin/dc_by_infection/plots_pub/old_versions/*
 scripts/micro-c/chromatin/dc_by_infection/.snakemake/*
 scripts/micro-c/chromatin/dc_by_infection/resources/*
+reference_data/micro-c_ref_genomes/
